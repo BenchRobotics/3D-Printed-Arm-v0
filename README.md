@@ -198,7 +198,7 @@ void setup() {
   servo04.attach(8);
   servo05.attach(9);
   servo06.attach(10);
-  Bluetooth.begin(38400); // Default baud rate of the Bluetooth module
+  Bluetooth.begin(9600); // Default baud rate of the Bluetooth module
   Bluetooth.setTimeout(1);
   delay(20);
   // Robot arm initial position
