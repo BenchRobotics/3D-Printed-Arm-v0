@@ -141,24 +141,50 @@ The gripper uses a dual-gear linkage system. Because this mechanism relies on mu
 2. Connect the **Negative (-/GND)** wire of your external power supply to the ground rail of the breadboard.
 3. **CRITICAL:** Connect a jumper wire from the ground rail of the breadboard to the **GND pin on the Arduino**. If the grounds are not shared, the robotic arm will jitter uncontrollably.
 
-### Servo Connections
-All servos have 3 wires: Power (Red), Ground (Brown/Black), and Signal (Yellow/Orange).
-* Connect ALL Red servo wires to the breadboard's Positive 5V rail.
-* Connect ALL Brown/Black servo wires to the breadboard's Ground rail.
-* Connect the Signal wires to the Arduino digital pins as follows:
-    * **Servo 1 (Waist):** Pin 8
-    * **Servo 2 (Shoulder):** Pin 9
-    * **Servo 3 (Elbow):** Pin 10
-    * **Servo 4 (Wrist Pitch):** Pin 11
-    * **Servo 5 (Wrist Roll):** Pin 12
-    * **Servo 6 (Gripper):** Pin 13
+# Universal Arduino 6-DOF Robot Arm with Bluetooth App Control
 
-### HC-05 Bluetooth Module Connections
-* **VCC:** Connect to the 5V pin on the Arduino (the Bluetooth module uses very little power, so this is safe).
-* **GND:** Connect to Arduino GND.
-* **TXD:** Connect to Arduino **RX (Pin 0)**.
-* **RXD:** Connect to Arduino **TX (Pin 1)**.
+> **A Bench Robotics Project** by Shubham Bhatt
 
+This repository contains the Arduino C++ code to control a 6-Degree of Freedom (6-DOF) robotic arm using an HC-05 Bluetooth module and a custom Android app (built via MIT App Inventor). 
+
+The code features a non-blocking smooth movement engine, adjustable speed control, and a waypoint memory system that allows you to save, pause, and replay up to 50 robotic movements. 
+
+It is designed with **cross-compatibility** in mind, defaulting to the **Arduino Uno**, but automatically optimizing itself if compiled for an **Arduino Mega**.
+
+---
+
+## ⚡ Wiring & Power Management
+
+Proper wiring—especially regarding power—is critical. Heavy-duty servos like the MG996R can draw up to 2.5 Amps each under load. **Do not power the servos directly from the Arduino's 5V pin**, or you will cause the Arduino to brown out and continuously reset.
+
+### 1. Power Supply Routing
+* **Servo Power (External):** Use a dedicated high-current 5V external power supply (e.g., a 5V 10A step-down buck converter or a dedicated bench supply) and wire it directly to the VCC (Red) and GND (Brown/Black) wires of all 6 servos.
+* **Arduino Power:** Power the Arduino separately via USB or its barrel jack (7-9V). 
+* **The Golden Rule:** You **must** connect the ground (GND) of your external power supply to any GND pin on the Arduino. If they do not share a common ground, the control signals will not work.
+
+### 2. Servo Pin Mapping
+Wire the signal (Yellow/Orange) wires of your servos to the following PWM-capable Arduino pins:
+* **Pin 5:** Waist 
+* **Pin 6:** Shoulder 
+* **Pin 7:** Elbow 
+* **Pin 8:** Wrist Roll 
+* **Pin 9:** Wrist Pitch 
+* **Pin 10:** Gripper 
+
+### 3. HC-05 Bluetooth Module Wiring
+The HC-05 outputs 3.3V logic, but the Arduino outputs 5V. To protect the Bluetooth module, you must use a voltage divider (a 1K resistor and a 2K resistor) on the RX line.
+
+**By Default (Arduino Uno):**
+To keep Pins 0 and 1 free for the PC Serial Monitor and code uploads, this code defaults to `SoftwareSerial` on the Uno.
+* **HC-05 TXD** -> Arduino Uno **Pin 2**
+* **HC-05 RXD** -> Arduino Uno **Pin 3** *(Route this through the 1K/2K voltage divider!)*
+* **HC-05 VCC** -> Arduino 5V
+* **HC-05 GND** -> Arduino GND
+
+**If using Arduino Mega:**
+The code automatically detects the Mega and switches to its high-speed hardware serial ports.
+* **HC-05 TXD** -> Arduino Mega **Pin 19 (RX1)**
+* **HC-05 RXD** -> Arduino Mega **Pin 18 (TX1)** *(Route through the voltage divider)*
 *(Note: You **must** unplug the TX and RX wires from Pin 0 and 1 while uploading the code from your computer, or the upload will fail. Plug them back in after the upload is complete).*
 
 ---
@@ -171,316 +197,225 @@ All servos have 3 wires: Power (Red), Ground (Brown/Black), and Signal (Yellow/O
 4. Select "Arduino Uno" in the Boards menu and select your COM port.
 5. **Unplug the Bluetooth module's RX/TX pins** and hit "Upload".
 
+The code is broken down into a few major sub-systems to ensure the robot moves fluidly without dropping Bluetooth packets. Here is how the different parts work:
+
+### 1. Board Auto-Detection
+At the very top of the script, compiler macros (`#if defined(__AVR_ATmega2560__)`) check which board you selected in the Arduino IDE. 
+* If a Mega is detected, it assigns `Serial1` to handle Bluetooth communication. 
+* If a Uno is detected, it imports `<SoftwareSerial.h>` and creates a virtual serial port on pins 2 and 3. This ensures the code is strictly plug-and-play across different hardware.
+
+### 2. Bluetooth String Parsing
+MIT App Inventor sends commands in rapid succession (e.g., `s190.5` for Servo 1 to 90.5 degrees, or `ss50` for speed 50). The code reads the incoming serial data into a string and uses the `.indexOf()` function to search for specific markers:
+* It looks for the button commands (`SAVE`, `RUN`, `PAUSE`, `RESET`).
+* It searches for the speed marker (`ss`) and servo markers (`s1` through `s6`). 
+* Because the app sends floating-point decimals, the parsing logic safely steps through the string, isolates the numbers, converts them to floats, and rounds them to valid integers (0-180) for the servos.
+
+### 3. The Waypoint Memory Array
+When the `SAVE` command is received, the code takes a "snapshot" of the `currentPos` array (where all 6 servos currently are) and copies it into a 2D array called `waypoints`. It can store up to 50 steps. When `RUN` is triggered, a playback integer advances through the array, feeding saved steps back to the servos sequentially.
+
+### 4. Non-Blocking Smooth Movement Engine
+The standard `servo.write(angle)` function causes a robotic arm to snap violently to its destination at maximum speed. 
+To fix this, the code uses a non-blocking `millis()` timer instead of `delay()`. Every few milliseconds (dictated by the `stepDelay` variable from your app's speed slider), the code increments or decrements the position of each servo by exactly 1 degree until it matches the `targetPos`. This allows the Arduino to smoothly glide the motors while simultaneously listening for new Bluetooth commands or emergency pauses.
+
 ```cpp
-#include <SoftwareSerial.h>
+//Arduino UNO/Mega Bluetooth controlled Robot Arm. Bench Robotics
 #include <Servo.h>
 
-Servo servo01;
-Servo servo02;
-Servo servo03;
-Servo servo04;
-Servo servo05;
-Servo servo06;
+// ---------------------------------------------------------
+// BOARD AUTO-DETECTION & BLUETOOTH SETUP
+// ---------------------------------------------------------
+#if defined(__AVR_ATmega2560__)
+  // --- ARDUINO MEGA CONFIGURATION ---
+  // Uses built-in hardware Serial1 (Pins 18 TX1, 19 RX1)
+  #define BLUETOOTH_SERIAL Serial1 
 
-SoftwareSerial Bluetooth(3, 4); // Arduino(RX, TX) - HC-05 Bluetooth (TX, RX)
+#else
+  // --- ARDUINO UNO CONFIGURATION (DEFAULT) ---
+  // Uno must use SoftwareSerial to keep Pins 0 & 1 free for the PC Serial Monitor
+  #include <SoftwareSerial.h>
+  
+  // Wire your HC-05 TX to Uno Pin 2
+  // Wire your HC-05 RX to Uno Pin 3 (through the voltage divider)
+  SoftwareSerial unoBluetooth(2, 3); 
+  #define BLUETOOTH_SERIAL unoBluetooth
+#endif
 
-int servo1Pos, servo2Pos, servo3Pos, servo4Pos, servo5Pos, servo6Pos; // current position
-int servo1PPos, servo2PPos, servo3PPos, servo4PPos, servo5PPos, servo6PPos; // previous position
-int servo01SP[50], servo02SP[50], servo03SP[50], servo04SP[50], servo05SP[50], servo06SP[50]; // for storing positions/steps
-int speedDelay = 20;
-int index = 0;
-String dataIn = "";
+// ---------------------------------------------------------
+// SERVO CONFIGURATION
+// ---------------------------------------------------------
+Servo servos[6];
+// 5(Waist), 6(Shoulder), 7(Elbow), 8(Roll), 9(Pitch), 10(Gripper)
+const int servoPins[6] = {5, 6, 7, 8, 9, 10}; 
+
+// Arrays to track current and target angles for smooth movement
+int currentPos[6] = {90, 90, 90, 90, 90, 90};
+int targetPos[6] = {90, 90, 90, 90, 90, 90};
+
+// Waypoint Memory (Stores up to 50 saved positions)
+const int MAX_STEPS = 50;
+int waypoints[MAX_STEPS][6];
+int savedSteps = 0;
+int playbackStep = 0;
+bool isRunning = false;
+
+// Speed Control Variables
+int stepDelay = 20; // Default milliseconds between each 1-degree step
+unsigned long lastMoveTime = 0;
 
 void setup() {
-  servo01.attach(5);
-  servo02.attach(6);
-  servo03.attach(7);
-  servo04.attach(8);
-  servo05.attach(9);
-  servo06.attach(10);
-  Bluetooth.begin(9600); // Default baud rate of the Bluetooth module
-  Bluetooth.setTimeout(1);
-  delay(20);
-  // Robot arm initial position
-  servo1PPos = 90;
-  servo01.write(servo1PPos);
-  servo2PPos = 150;
-  servo02.write(servo2PPos);
-  servo3PPos = 35;
-  servo03.write(servo3PPos);
-  servo4PPos = 140;
-  servo04.write(servo4PPos);
-  servo5PPos = 85;
-  servo05.write(servo5PPos);
-  servo6PPos = 80;
-  servo06.write(servo6PPos);
+  // Start PC Serial Monitor
+  Serial.begin(9600);
+  
+  // Start Bluetooth Serial (Automatically uses Hardware or Software depending on board)
+  BLUETOOTH_SERIAL.begin(9600);
+  BLUETOOTH_SERIAL.setTimeout(20);
+
+  // Attach servos and initialize them to 90 degrees
+  for (int i = 0; i < 6; i++) {
+    servos[i].attach(servoPins[i]);
+    servos[i].write(currentPos[i]); 
+  }
+
+  Serial.println("--- Universal Arduino Robot Arm Ready ---");
+  #if defined(__AVR_ATmega2560__)
+    Serial.println("Board Detected: Arduino MEGA (Using Serial1)");
+  #else
+    Serial.println("Board Detected: Arduino UNO (Using SoftwareSerial on Pins 2 & 3)");
+  #endif
+  
+  Serial.println("Pin mapping updated: Waist(5) to Gripper(10)");
 }
 
 void loop() {
-  // Check for incoming data
-  if (Bluetooth.available() > 0) {
-    dataIn = Bluetooth.readString();  // Read the data as string
-    
-    // If "Waist" slider has changed value - Move Servo 1 to position
-    if (dataIn.startsWith("s1")) {
-      String dataInS = dataIn.substring(2, dataIn.length()); // Extract only the number. E.g. from "s1120" to "120"
-      servo1Pos = dataInS.toInt();  // Convert the string into integer
-      // We use for loops so we can control the speed of the servo
-      // If previous position is bigger then current position
-      if (servo1PPos > servo1Pos) {
-        for ( int j = servo1PPos; j >= servo1Pos; j--) {   // Run servo down
-          servo01.write(j);
-          delay(20);    // defines the speed at which the servo rotates
-        }
-      }
-      // If previous position is smaller then current position
-      if (servo1PPos < servo1Pos) {
-        for ( int j = servo1PPos; j <= servo1Pos; j++) {   // Run servo up
-          servo01.write(j);
-          delay(20);
-        }
-      }
-      servo1PPos = servo1Pos;   // set current position as previous position
-    }
-    
-    // Move Servo 2
-    if (dataIn.startsWith("s2")) {
-      String dataInS = dataIn.substring(2, dataIn.length());
-      servo2Pos = dataInS.toInt();
+  // ---------------------------------------------------------
+  // 1. READ INCOMING BLUETOOTH DATA
+  // ---------------------------------------------------------
+  if (BLUETOOTH_SERIAL.available() > 0) {
+    String dataIn = BLUETOOTH_SERIAL.readString(); 
+    dataIn.trim();
 
-      if (servo2PPos > servo2Pos) {
-        for ( int j = servo2PPos; j >= servo2Pos; j--) {
-          servo02.write(j);
-          delay(50);
-        }
-      }
-      if (servo2PPos < servo2Pos) {
-        for ( int j = servo2PPos; j <= servo2Pos; j++) {
-          servo02.write(j);
-          delay(50);
-        }
-      }
-      servo2PPos = servo2Pos;
-    }
-    // Move Servo 3
-    if (dataIn.startsWith("s3")) {
-      String dataInS = dataIn.substring(2, dataIn.length());
-      servo3Pos = dataInS.toInt();
-      if (servo3PPos > servo3Pos) {
-        for ( int j = servo3PPos; j >= servo3Pos; j--) {
-          servo03.write(j);
-          delay(30);
-        }
-      }
-      if (servo3PPos < servo3Pos) {
-        for ( int j = servo3PPos; j <= servo3Pos; j++) {
-          servo03.write(j);
-          delay(30);
-        }
-      }
-      servo3PPos = servo3Pos;
-    }
-    // Move Servo 4
-    if (dataIn.startsWith("s4")) {
-      String dataInS = dataIn.substring(2, dataIn.length());
-      servo4Pos = dataInS.toInt();
-      if (servo4PPos > servo4Pos) {
-        for ( int j = servo4PPos; j >= servo4Pos; j--) {
-          servo04.write(j);
-          delay(30);
-        }
-      }
-      if (servo4PPos < servo4Pos) {
-        for ( int j = servo4PPos; j <= servo4Pos; j++) {
-          servo04.write(j);
-          delay(30);
-        }
-      }
-      servo4PPos = servo4Pos;
-    }
-    // Move Servo 5
-    if (dataIn.startsWith("s5")) {
-      String dataInS = dataIn.substring(2, dataIn.length());
-      servo5Pos = dataInS.toInt();
-      if (servo5PPos > servo5Pos) {
-        for ( int j = servo5PPos; j >= servo5Pos; j--) {
-          servo05.write(j);
-          delay(30);
-        }
-      }
-      if (servo5PPos < servo5Pos) {
-        for ( int j = servo5PPos; j <= servo5Pos; j++) {
-          servo05.write(j);
-          delay(30);
-        }
-      }
-      servo5PPos = servo5Pos;
-    }
-    // Move Servo 6
-    if (dataIn.startsWith("s6")) {
-      String dataInS = dataIn.substring(2, dataIn.length());
-      servo6Pos = dataInS.toInt();
-      if (servo6PPos > servo6Pos) {
-        for ( int j = servo6PPos; j >= servo6Pos; j--) {
-          servo06.write(j);
-          delay(30);
-        }
-      }
-      if (servo6PPos < servo6Pos) {
-        for ( int j = servo6PPos; j <= servo6Pos; j++) {
-          servo06.write(j);
-          delay(30);
-        }
-      }
-      servo6PPos = servo6Pos; 
-    }
-    // If button "SAVE" is pressed
-    if (dataIn.startsWith("SAVE")) {
-      servo01SP[index] = servo1PPos;  // save position into the array
-      servo02SP[index] = servo2PPos;
-      servo03SP[index] = servo3PPos;
-      servo04SP[index] = servo4PPos;
-      servo05SP[index] = servo5PPos;
-      servo06SP[index] = servo6PPos;
-      index++;                        // Increase the array index
-    }
-    // If button "RUN" is pressed
-    if (dataIn.startsWith("RUN")) {
-      runservo();  // Automatic mode - run the saved steps 
-    }
-    // If button "RESET" is pressed
-    if ( dataIn == "RESET") {
-      memset(servo01SP, 0, sizeof(servo01SP)); // Clear the array data to 0
-      memset(servo02SP, 0, sizeof(servo02SP));
-      memset(servo03SP, 0, sizeof(servo03SP));
-      memset(servo04SP, 0, sizeof(servo04SP));
-      memset(servo05SP, 0, sizeof(servo05SP));
-      memset(servo06SP, 0, sizeof(servo06SP));
-      index = 0;  // Index to 0
-    }
-  }
-}
+    if (dataIn.length() > 0) {
+      Serial.print("Raw App Data: ");
+      Serial.println(dataIn);
 
-// Automatic mode custom function - run the saved steps
-void runservo() {
-  while (dataIn != "RESET") {   // Run the steps over and over again until "RESET" button is pressed
-    for (int i = 0; i <= index - 2; i++) {  // Run through all steps(index)
-      if (Bluetooth.available() > 0) {      // Check for incomding data
-        dataIn = Bluetooth.readString();
-        if ( dataIn == "PAUSE") {           // If button "PAUSE" is pressed
-          while (dataIn != "RUN") {         // Wait until "RUN" is pressed again
-            if (Bluetooth.available() > 0) {
-              dataIn = Bluetooth.readString();
-              if ( dataIn == "RESET") {     
-                break;
-              }
-            }
+      // ---------------------------------------------------------
+      // 2. PARSE BUTTON COMMANDS
+      // ---------------------------------------------------------
+      if (dataIn.indexOf("SAVE") != -1) {
+        if (savedSteps < MAX_STEPS) {
+          for (int i = 0; i < 6; i++) {
+            waypoints[savedSteps][i] = currentPos[i];
+          }
+          savedSteps++;
+          Serial.print("Status: Waypoint SAVED. Total steps: ");
+          Serial.println(savedSteps);
+        } else {
+          Serial.println("Error: Waypoint memory full!");
+        }
+      }
+
+      if (dataIn.indexOf("RUN") != -1) {
+        if (savedSteps > 0) {
+          isRunning = true;
+          playbackStep = 0; 
+          Serial.println("Status: Playback STARTED.");
+        } else {
+          Serial.println("Status: No waypoints saved yet.");
+        }
+      }
+
+      if (dataIn.indexOf("PAUSE") != -1) {
+        isRunning = false;
+        Serial.println("Status: Playback PAUSED.");
+      }
+
+      if (dataIn.indexOf("RESET") != -1) {
+        savedSteps = 0;
+        playbackStep = 0;
+        isRunning = false;
+        Serial.println("Status: Waypoints RESET.");
+      }
+
+      // ---------------------------------------------------------
+      // 3. PARSE SPEED COMMAND (e.g., ss50.5)
+      // ---------------------------------------------------------
+      int ssIndex = dataIn.indexOf("ss");
+      if (ssIndex != -1) {
+        int endIndex = ssIndex + 2;
+        while (endIndex < dataIn.length() && (isDigit(dataIn.charAt(endIndex)) || dataIn.charAt(endIndex) == '.')) {
+          endIndex++;
+        }
+        float speedVal = dataIn.substring(ssIndex + 2, endIndex).toFloat();
+
+        // 100 on the slider = 0ms delay. 0 on slider = 50ms delay.
+        stepDelay = map(round(speedVal), 0, 100, 50, 0);
+        stepDelay = constrain(stepDelay, 0, 50);
+
+        Serial.print("Speed Updated. Step Delay: ");
+        Serial.print(stepDelay);
+        Serial.println("ms");
+      }
+
+      // ---------------------------------------------------------
+      // 4. PARSE SERVO TARGETS (e.g., s190.5)
+      // ---------------------------------------------------------
+      for (int i = 1; i <= 6; i++) {
+        String searchStr = "s" + String(i);
+        int sIdx = dataIn.indexOf(searchStr);
+
+        if (sIdx != -1 && (sIdx == 0 || dataIn.charAt(sIdx - 1) != 's')) {
+          
+          int endIndex = sIdx + 2;
+          while (endIndex < dataIn.length() && (isDigit(dataIn.charAt(endIndex)) || dataIn.charAt(endIndex) == '.')) {
+            endIndex++;
+          }
+          
+          float angleVal = dataIn.substring(sIdx + 2, endIndex).toFloat();
+          targetPos[i - 1] = constrain(round(angleVal), 0, 180);
+          
+          if (isRunning) {
+            isRunning = false;
+            Serial.println("Status: Manual override. Playback paused.");
           }
         }
-        // If speed slider is changed
-        if (dataIn.startsWith("ss")) {
-          String dataInS = dataIn.substring(2, dataIn.length());
-          speedDelay = dataInS.toInt(); // Change servo speed (delay time)
-        }
       }
-      // Servo 1
-      if (servo01SP[i] == servo01SP[i + 1]) {
-      }
-      if (servo01SP[i] > servo01SP[i + 1]) {
-        for ( int j = servo01SP[i]; j >= servo01SP[i + 1]; j--) {
-          servo01.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo01SP[i] < servo01SP[i + 1]) {
-        for ( int j = servo01SP[i]; j <= servo01SP[i + 1]; j++) {
-          servo01.write(j);
-          delay(speedDelay);
-        }
-      }
+    }
+  }
 
-      // Servo 2
-      if (servo02SP[i] == servo02SP[i + 1]) {
-      }
-      if (servo02SP[i] > servo02SP[i + 1]) {
-        for ( int j = servo02SP[i]; j >= servo02SP[i + 1]; j--) {
-          servo02.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo02SP[i] < servo02SP[i + 1]) {
-        for ( int j = servo02SP[i]; j <= servo02SP[i + 1]; j++) {
-          servo02.write(j);
-          delay(speedDelay);
-        }
-      }
+  // ---------------------------------------------------------
+  // 5. SMOOTH MOVEMENT ENGINE (Non-Blocking)
+  // ---------------------------------------------------------
+  if (millis() - lastMoveTime > stepDelay) {
+    lastMoveTime = millis();
+    bool allReached = true;
 
-      // Servo 3
-      if (servo03SP[i] == servo03SP[i + 1]) {
+    for (int i = 0; i < 6; i++) {
+      if (currentPos[i] < targetPos[i]) {
+        currentPos[i]++;
+        servos[i].write(currentPos[i]);
+        allReached = false;
+      } else if (currentPos[i] > targetPos[i]) {
+        currentPos[i]--;
+        servos[i].write(currentPos[i]);
+        allReached = false;
       }
-      if (servo03SP[i] > servo03SP[i + 1]) {
-        for ( int j = servo03SP[i]; j >= servo03SP[i + 1]; j--) {
-          servo03.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo03SP[i] < servo03SP[i + 1]) {
-        for ( int j = servo03SP[i]; j <= servo03SP[i + 1]; j++) {
-          servo03.write(j);
-          delay(speedDelay);
-        }
-      }
+    }
 
-      // Servo 4
-      if (servo04SP[i] == servo04SP[i + 1]) {
+    if (isRunning && allReached) {
+      for (int i = 0; i < 6; i++) {
+        targetPos[i] = waypoints[playbackStep][i];
       }
-      if (servo04SP[i] > servo04SP[i + 1]) {
-        for ( int j = servo04SP[i]; j >= servo04SP[i + 1]; j--) {
-          servo04.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo04SP[i] < servo04SP[i + 1]) {
-        for ( int j = servo04SP[i]; j <= servo04SP[i + 1]; j++) {
-          servo04.write(j);
-          delay(speedDelay);
-        }
-      }
+      
+      playbackStep++;
 
-      // Servo 5
-      if (servo05SP[i] == servo05SP[i + 1]) {
-      }
-      if (servo05SP[i] > servo05SP[i + 1]) {
-        for ( int j = servo05SP[i]; j >= servo05SP[i + 1]; j--) {
-          servo05.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo05SP[i] < servo05SP[i + 1]) {
-        for ( int j = servo05SP[i]; j <= servo05SP[i + 1]; j++) {
-          servo05.write(j);
-          delay(speedDelay);
-        }
-      }
-
-      // Servo 6
-      if (servo06SP[i] == servo06SP[i + 1]) {
-      }
-      if (servo06SP[i] > servo06SP[i + 1]) {
-        for ( int j = servo06SP[i]; j >= servo06SP[i + 1]; j--) {
-          servo06.write(j);
-          delay(speedDelay);
-        }
-      }
-      if (servo06SP[i] < servo06SP[i + 1]) {
-        for ( int j = servo06SP[i]; j <= servo06SP[i + 1]; j++) {
-          servo06.write(j);
-          delay(speedDelay);
-        }
+      if (playbackStep >= savedSteps) {
+        playbackStep = 0;
+        Serial.println("Looping playback...");
       }
     }
   }
 }
+
 ```
 ## 📱 Section 4: Smartphone App Setup & Usage
 ![Robot Arm Circuit Diagram](https://github.com/BenchRobotics/3D-Printed-Arm-v0/blob/main/Arm_images/robot_arm_app.png)]
