@@ -1,8 +1,8 @@
 #include <SoftwareSerial.h>
 
-// Arduino RX (Pin 3) connects to Bluetooth TX
-// Arduino TX (Pin 4) connects to Bluetooth RX
-SoftwareSerial Bluetooth(3, 4); 
+// Arduino RX (Pin 2) connects to Bluetooth TX
+// Arduino TX (Pin 3) connects to Bluetooth RX
+SoftwareSerial Bluetooth(2, 3); 
 
 void setup() {
   // Start the hardware serial port for the Serial Monitor on your PC
